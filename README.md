@@ -2,6 +2,8 @@
 
 Controls WLED lights through WLED's JSON API (no plugin or DLL needed). Auto-discovers WLED devices on connected local IPv4 networks with up to 1,022 host addresses (Scan button). Manual device entry supports IPv4 addresses and DNS/mDNS hostnames such as `wled.local`; URLs, ports, IPv6 literals and paths are not accepted.
 
+Requires Rainmeter 5.0 or later (64-bit Windows 10 version 1903 or later, or Windows 11). Sliders can be dragged along their track — the value is sent to WLED when you release. Click the device address field or the hex field, type, and press Enter.
+
 Tabs:
 - Colours: primary/secondary/tertiary slots, hue/saturation/value, hex, swatches, white/CCT when supported.
 - Effects: effect picker, per-effect sliders and options (speed, intensity, custom 1-3, toggles), colour slots and palette shown only when the effect uses them. Effect palette defaults from WLED's `/json/fxdata` metadata are reflected when selecting an effect; effects without a palette default keep the current palette.

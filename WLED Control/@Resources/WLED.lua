@@ -13,6 +13,7 @@ local MAX_QUEUED_POSTS = 32
 local picker = { mode = nil, offset = 0 }
 local cache, dirty = {}, false
 local postQueue, postInFlight, postSequence = {}, nil, 0
+local dragSetter, dragSetArg, pendingPost = nil, nil, nil
 local postSession = ''
 local scanStatus = 'Ready'
 local requestFailed = false
@@ -21,11 +22,11 @@ local dispatchPost, pollPostResult, refreshState
 
 -- ------------------------------------------------------------- helpers
 local function setVar(k, v)
-  v = tostring(v):gsub('"', "'")
-  if cache[k] == v then return end
-  cache[k] = v
+  local sv = tostring(v)
+  if cache[k] == sv then return end
+  cache[k] = sv
   dirty = true
-  SKIN:Bang('!SetVariable ' .. k .. ' "' .. v .. '"')
+  SKIN:SetVariable(k, v)
 end
 
 local function redraw(force)
@@ -36,11 +37,10 @@ local function redraw(force)
   end
 end
 
+-- Rainmeter 5.0 ReadTextFile: automatic Unicode conversion, CRLF -> LF,
+-- returns nil on failure (same contract callers already check).
 local function readFile(path)
-  local f = io.open(path, 'r')
-  if not f then return nil end
-  local s = f:read('*a')
-  f:close()
+  local s = SKIN:ReadTextFile(path)
   return s
 end
 
@@ -258,30 +258,23 @@ local function presetLabel(id)
   return 'Preset ' .. id
 end
 
-local function deviceLabel()
-  if scanning then return 'Scanning network...' end
-  local cur = ip()
-  if cur == '' then return 'No device - press Scan' end
-  for _, d in ipairs(devices) do
-    if d.ip == cur then return d.name .. '  ' .. d.ip end
-  end
-  return cur
-end
-
 -- ------------------------------------------------------------- layout
 local shown, ypos, xpos, wpos = {}, {}, {}, {}
 
 local function showMeter(name, v)
   if shown[name] == v then return end
   shown[name] = v
-  SKIN:Bang(v and '!ShowMeter' or '!HideMeter', name)
+  local m = SKIN:GetMeter(name)
+  if m then
+    if v then m:Show() else m:Hide() end
+  end
   dirty = true
 end
 
 local function setOpt(store, name, opt, v)
   if store[name] == v then return end
   store[name] = v
-  SKIN:Bang('!SetOption', name, opt, v)
+  SKIN:SetOption(name, opt, v)
   dirty = true
 end
 
@@ -482,14 +475,8 @@ function Render()
     (leds.fps or '?') .. ' fps   -   ' .. (leds.pwr or 0) .. ' mA')
 
   for i = 1, 4 do setVar('TabC' .. i, i == page and ACC or OFFC) end
-  setVar('DevLabel', deviceLabel())
   layout()
   if picker.mode then RenderPicker() end
-  redraw()
-end
-
-local function refreshLabel()
-  setVar('DevLabel', deviceLabel())
   redraw()
 end
 
@@ -499,7 +486,7 @@ function Initialize()
   postSession = tostring(os.time()) .. tostring(math.random(100000, 999999))
   LoadDevices(true)
   if ip() ~= '' and not normalizeAddress(ip()) then
-    SKIN:Bang('!SetVariable', 'IP', '')
+    SKIN:SetVariable('IP', '')
     SKIN:Bang('!WriteKeyValue Variables IP "" "#@#Variables.inc"')
     showStatus('Saved address invalid; scanning...', true)
   end
@@ -561,7 +548,7 @@ function Update()
 end
 
 function StateDownloaded()
-  if postInFlight or #postQueue > 0 then return end
+  if postInFlight or #postQueue > 0 or dragSetter then return end
   local raw = dl('state.json')
   if not raw or raw == '' or raw == lastRaw.state then return end
   lastRaw.state = raw
@@ -592,7 +579,7 @@ function SetIP(addr)
     return false
   end
   addr = normalized
-  SKIN:Bang('!SetVariable', 'IP', addr)
+  SKIN:SetVariable('IP', addr)
   SKIN:Bang('!WriteKeyValue Variables IP "' .. addr .. '" "#@#Variables.inc"')
   S = nil
   postQueue = {}
@@ -601,18 +588,12 @@ function SetIP(addr)
   setVar('StatusText', scanStatus)
   setVar('Name', 'Connecting...')
   setVar('Sub', addr)
-  setVar('DevLabel', addr)
   lastRaw = {}
   redraw(true)
   for _, mname in ipairs({ 'State', 'Eff', 'Pal', 'FxData', 'Presets' }) do
     SKIN:Bang('!CommandMeasure', mname, 'Update')
   end
   return true
-end
-
-function SetIPFromInput()
-  local measure = SKIN:GetMeasure('InputIP')
-  SetIP(measure and measure:GetStringValue() or '')
 end
 
 function SelectDevice(i)
@@ -656,10 +637,7 @@ function LoadDevices(quiet)
   if not found and #devices > 0 and (ip() == '' or quiet ~= true) then
     SelectDevice(1)
   elseif not quiet and #devices == 0 then
-    setVar('DevLabel', 'No WLED found - click here to enter IP')
-    redraw()
-  else
-    refreshLabel()
+    showStatus('No WLED found - press Scan or type an address', false)
   end
 end
 
@@ -668,7 +646,6 @@ function StartScan()
   scanning = true
   scanStarted = os.time()
   showStatus('Scanning local IPv4 networks...', false)
-  refreshLabel()
   local at = SKIN:GetVariable('@')
   SKIN:Bang('["wscript.exe" //B //NoLogo "' .. at .. 'RunHidden.vbs" "' ..
     at .. 'Scan.ps1" -Config "' .. SKIN:GetVariable('CURRENTCONFIG') ..
@@ -694,16 +671,15 @@ dispatchPost = function()
   local at = SKIN:GetVariable('@')
   local payloadPath = at .. 'cmd-' .. suffix .. '.json'
   local resultPath = at .. 'result-' .. suffix .. '.txt'
-  local f = io.open(payloadPath, 'w')
-  if not f then
+  -- Payload is ASCII-only JSON, so ANSI writes the exact bytes curl sends.
+  local ok = SKIN:WriteTextFile(payloadPath, request.json, 'ANSI')
+  if not ok then
     postQueue = {}
     requestFailed = true
     showStatus('Command failed: cannot write request file', true)
     refreshState()
     return
   end
-  f:write(request.json)
-  f:close()
 
   postInFlight = {
     address = request.address,
@@ -748,7 +724,7 @@ pollPostResult = function()
   end
 end
 
-local function post(json)
+local function postNow(json)
   local address = normalizeAddress(ip())
   if not address then
     showStatus('Choose a valid WLED address first', true)
@@ -765,6 +741,16 @@ local function post(json)
   requestFailed = false
   showStatus('Sending command...', false)
   dispatchPost()
+end
+
+-- While a slider drag is active, setters update state optimistically and
+-- hold their POST here; EndSlider() sends only the final value.
+local function post(json)
+  if dragSetter then
+    pendingPost = json
+    return
+  end
+  postNow(json)
 end
 
 local function segPost(frag)
@@ -830,11 +816,6 @@ function SetHex(hex)
     hsvMem = nil
     SetRGB(tonumber(hex:sub(1, 2), 16), tonumber(hex:sub(3, 4), 16), tonumber(hex:sub(5, 6), 16))
   end
-end
-
-function SetHexFromInput()
-  local measure = SKIN:GetMeasure('InputHex')
-  SetHex(measure and measure:GetStringValue() or '')
 end
 
 function SetColorStr(str)
@@ -1091,6 +1072,45 @@ end
 function SetNlBri(pct)
   local v = toByte(pct)
   nlPost('tbri', v, tostring(v))
+end
+
+-- ------------------------------------------------------------- slider drag (Measure=Mouse)
+-- Every slider track is X=16, W=328 in skin coordinates, so a drag position
+-- converts with: pct = clamp((mouseX - 16) / 328 * 100, 0, 100).
+-- Setters run optimistically during the drag; their POST is deferred by
+-- post() above and only the final value is sent by EndSlider().
+local SLIDER_SETTERS = {
+  Bri = 'SetBri', Hue = 'SetHue', Sat = 'SetSat', Val = 'SetVal',
+  White = 'SetWhite', Cct = 'SetCct',
+  Param1 = 'SetParam', Param2 = 'SetParam', Param3 = 'SetParam',
+  Param4 = 'SetParam', Param5 = 'SetParam',
+  SegBri = 'SetSegBri', SegStart = 'SetSegStart', SegStop = 'SetSegStop',
+  Trans = 'SetTransition', NlDur = 'SetNlDur', NlBri = 'SetNlBri',
+}
+local SLIDER_ARGS = { Param1 = 1, Param2 = 2, Param3 = 3, Param4 = 4, Param5 = 5 }
+
+local function applySlider(pct)
+  if not dragSetter then return end
+  if dragSetArg then dragSetter(dragSetArg, pct) else dragSetter(pct) end
+end
+
+function BeginSlider(id, pct)
+  local fn = SLIDER_SETTERS[id]
+  if not fn or not _G[fn] then return end
+  dragSetter, dragSetArg = _G[fn], SLIDER_ARGS[id]
+  applySlider(pct)
+end
+
+function DragSlider(mouseX)
+  if not dragSetter then return end
+  applySlider(clamp((mouseX - 16) / 328 * 100, 0, 100))
+end
+
+function EndSlider()
+  dragSetter, dragSetArg = nil, nil
+  local j = pendingPost
+  pendingPost = nil
+  if j then postNow(j) end
 end
 
 function ToggleSync(key)
