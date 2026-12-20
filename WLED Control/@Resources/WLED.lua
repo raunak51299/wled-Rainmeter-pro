@@ -1,6 +1,7 @@
 -- WLED control logic.
 -- State/lists come from downloaded JSON files; commands are POSTed to /json/state with curl.
 local fxNames, palNames, fxdata, presetNames, presetIds = {}, {}, {}, {}, {}
+local fxIds, fxList = {}, {}
 local devices, devIdx, scanning = {}, 1, false
 local S = nil                       -- decoded { state = ..., info = ... }
 local selSeg, slot, page = 1, 1, 1
@@ -506,6 +507,19 @@ local function listFrom(raw)
   return type(t) == 'table' and t or {}
 end
 
+-- Real (non-RSVD) effect IDs + display names, in device order. WLED
+-- reserves unused effect slots named "RSVD"; they stay in fxNames (for
+-- ID-indexed lookups/labels) but are hidden from picker/step/random.
+local function rebuildFxIds()
+  fxIds, fxList = {}, {}
+  for i, name in ipairs(fxNames) do
+    if type(name) == 'string' and name:upper() ~= 'RSVD' then
+      fxIds[#fxIds + 1] = i - 1
+      fxList[#fxList + 1] = name
+    end
+  end
+end
+
 local function changed(key, file)
   local s = dl(file)
   if s and s ~= '' and s ~= lastRaw[key] then
@@ -517,7 +531,7 @@ end
 function Update()
   local reload = false
   local s = changed('eff', 'eff.json')
-  if s then fxNames = listFrom(s) reload = true end
+  if s then fxNames = listFrom(s) rebuildFxIds() reload = true end
   s = changed('pal', 'pal.json')
   if s then palNames = listFrom(s) reload = true end
   s = changed('fxdata', 'fxdata.json')
@@ -911,7 +925,13 @@ end
 
 function StepFx(delta)
   local sg = seg()
-  if sg then applyFx(step(sg.fx or 0, delta, #fxNames)) end
+  if not sg or #fxIds == 0 then return end
+  local cur = sg.fx or 0
+  local idx = 0
+  for i, id in ipairs(fxIds) do if id == cur then idx = i end end
+  if idx == 0 then idx = delta > 0 and 0 or 1 end
+  idx = ((idx - 1 + delta) % #fxIds) + 1
+  applyFx(fxIds[idx])
 end
 
 function StepPal(delta)
@@ -920,7 +940,7 @@ function StepPal(delta)
 end
 
 function RandomFx()
-  if #fxNames > 0 then applyFx(math.random(0, #fxNames - 1)) end
+  if #fxIds > 0 then applyFx(fxIds[math.random(1, #fxIds)]) end
 end
 
 local SEGKEYS = { 'sx', 'ix', 'c1', 'c2', 'c3' }
@@ -1153,7 +1173,7 @@ end
 -- ------------------------------------------------------------- picker (effects / palettes / presets)
 local function pickerData()
   local sg, st = seg(), S and S.state or {}
-  if picker.mode == 'fx' then return fxNames, nil, sg and sg.fx or 0, 'SELECT EFFECT' end
+  if picker.mode == 'fx' then return fxList, fxIds, sg and sg.fx or 0, 'SELECT EFFECT' end
   if picker.mode == 'pal' then return palNames, nil, sg and sg.pal or 0, 'SELECT PALETTE' end
   return presetNames, presetIds, st.ps or -1, 'SELECT PRESET'
 end
@@ -1218,7 +1238,7 @@ function PickRow(i)
   if not list[idx] then return end
   local mode = picker.mode
   ClosePicker()
-  if mode == 'fx' then applyFx(idx - 1)
+  if mode == 'fx' then applyFx(ids[idx])
   elseif mode == 'pal' then applyPal(idx - 1)
   else applyPreset(ids[idx]) end
 end
