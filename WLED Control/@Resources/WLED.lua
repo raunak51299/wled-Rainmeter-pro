@@ -14,6 +14,11 @@ local picker = { mode = nil, offset = 0 }
 local cache, dirty = {}, false
 local postQueue, postInFlight, postSequence = {}, nil, 0
 local dragSetter, dragSetArg, pendingPost = nil, nil, nil
+local dragStartedAt = 0
+local function clearDragState()
+  dragSetter, dragSetArg, pendingPost = nil, nil, nil
+  dragStartedAt = 0
+end
 local postSession = ''
 local scanStatus = 'Ready'
 local requestFailed = false
@@ -533,6 +538,7 @@ function Update()
 
   if reload and S then Render() end
 
+  if dragSetter and dragStartedAt > 0 and os.time() - dragStartedAt > 30 then EndSlider() end
   pollPostResult()
   if scanning and scanStarted and os.time() - scanStarted > 60 then
     scanning = false
@@ -564,6 +570,7 @@ end
 function SetOffline()
   S = nil
   postQueue = {}
+  clearDragState()
   setVar('Name', 'Offline')
   setVar('Sub', ip() == '' and 'No device selected' or ('Cannot reach ' .. ip()))
   setVar('PowerCol', '70,70,90')
@@ -583,6 +590,7 @@ function SetIP(addr)
   SKIN:Bang('!WriteKeyValue Variables IP "' .. addr .. '" "#@#Variables.inc"')
   S = nil
   postQueue = {}
+  clearDragState()
   requestFailed = false
   scanStatus = 'Connecting...'
   setVar('StatusText', scanStatus)
@@ -1097,7 +1105,9 @@ end
 function BeginSlider(id, pct)
   local fn = SLIDER_SETTERS[id]
   if not fn or not _G[fn] then return end
+  clearDragState()
   dragSetter, dragSetArg = _G[fn], SLIDER_ARGS[id]
+  dragStartedAt = os.time()
   applySlider(pct)
 end
 
@@ -1107,9 +1117,8 @@ function DragSlider(mouseX)
 end
 
 function EndSlider()
-  dragSetter, dragSetArg = nil, nil
   local j = pendingPost
-  pendingPost = nil
+  clearDragState()
   if j then postNow(j) end
 end
 
