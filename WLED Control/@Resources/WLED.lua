@@ -1087,26 +1087,29 @@ end
 -- converts with: pct = clamp((mouseX - 16) / 328 * 100, 0, 100).
 -- Setters run optimistically during the drag; their POST is deferred by
 -- post() above and only the final value is sent by EndSlider().
+-- Direct function references: Rainmeter's per-script Lua environment does
+-- not reliably expose script globals through _G.
 local SLIDER_SETTERS = {
-  Bri = 'SetBri', Hue = 'SetHue', Sat = 'SetSat', Val = 'SetVal',
-  White = 'SetWhite', Cct = 'SetCct',
-  Param1 = 'SetParam', Param2 = 'SetParam', Param3 = 'SetParam',
-  Param4 = 'SetParam', Param5 = 'SetParam',
-  SegBri = 'SetSegBri', SegStart = 'SetSegStart', SegStop = 'SetSegStop',
-  Trans = 'SetTransition', NlDur = 'SetNlDur', NlBri = 'SetNlBri',
+  Bri = SetBri, Hue = SetHue, Sat = SetSat, Val = SetVal,
+  White = SetWhite, Cct = SetCct,
+  Param1 = function(pct) SetParam(1, pct) end,
+  Param2 = function(pct) SetParam(2, pct) end,
+  Param3 = function(pct) SetParam(3, pct) end,
+  Param4 = function(pct) SetParam(4, pct) end,
+  Param5 = function(pct) SetParam(5, pct) end,
+  SegBri = SetSegBri, SegStart = SetSegStart, SegStop = SetSegStop,
+  Trans = SetTransition, NlDur = SetNlDur, NlBri = SetNlBri,
 }
-local SLIDER_ARGS = { Param1 = 1, Param2 = 2, Param3 = 3, Param4 = 4, Param5 = 5 }
 
 local function applySlider(pct)
-  if not dragSetter then return end
-  if dragSetArg then dragSetter(dragSetArg, pct) else dragSetter(pct) end
+  if dragSetter then dragSetter(pct) end
 end
 
 function BeginSlider(id, pct)
   local fn = SLIDER_SETTERS[id]
-  if not fn or not _G[fn] then return end
+  if not fn then return end
   clearDragState()
-  dragSetter, dragSetArg = _G[fn], SLIDER_ARGS[id]
+  dragSetter = fn
   dragStartedAt = os.time()
   applySlider(pct)
 end
